@@ -2,7 +2,7 @@ services:
 
   # ======================================================
   # RABBITMQ
-  # Mensajería asíncrona
+  # Mensajería asíncrona de comandos
   # ======================================================
   rabbitmq:
     image: rabbitmq:3.12-management
@@ -16,7 +16,9 @@ services:
     networks:
       - barriodigital-network
 
-  # Zookeeper para clúster de Kafka
+  # ======================================================
+  # ZOOKEEPER Y KAFKA
+  # ======================================================
   zookeeper:
     image: confluentinc/cp-zookeeper:7.5.0
     container_name: barriodigital-zookeeper
@@ -27,7 +29,6 @@ services:
     networks:
       - barriodigital-network
 
-  # Broker de Kafka
   kafka:
     image: confluentinc/cp-kafka:7.5.0
     container_name: barriodigital-kafka
@@ -39,28 +40,27 @@ services:
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-
       KAFKA_ADVERTISED_LISTENERS: >
         PLAINTEXT://kafka:9092,
         PLAINTEXT_HOST://localhost:29092
-
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: >
         PLAINTEXT:PLAINTEXT,
         PLAINTEXT_HOST:PLAINTEXT
-
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      # --- RETENCIÓN DE DATOS (Guía 3.3.1 / 3.3.2) ---
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_RETENTION_BYTES: 1073741824
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 60000
     networks:
       - barriodigital-network
 
-  # Inicialización automática de Tópicos Kafka
+  # Inicialización automática de Tópicos Kafka (Principales, DLT y Streams)
   init-kafka:
     image: confluentinc/cp-kafka:7.5.0
     container_name: barriodigital-kafka-init
-
     depends_on:
       - kafka
-
     entrypoint:
       [
         "/bin/sh",
@@ -68,21 +68,15 @@ services:
         "echo 'Esperando que Kafka este disponible...'; \
         until kafka-topics --bootstrap-server kafka:9092 --list > /dev/null 2>&1; \
         do sleep 3; done; \
-        echo 'Kafka disponible. Creando topicos...'; \
-        kafka-topics --bootstrap-server kafka:9092 \
-        --create --if-not-exists \
-        --topic requests.events \
-        --partitions 3 \
-        --replication-factor 1; \
-        kafka-topics --bootstrap-server kafka:9092 \
-        --create --if-not-exists \
-        --topic audit.timeline \
-        --partitions 3 \
-        --replication-factor 1; \
+        echo 'Kafka disponible. Creando topicos principales, DLT y Streams...'; \
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic requests.events --partitions 3 --replication-factor 1; \
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic requests.events.DLT --partitions 3 --replication-factor 1; \
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic audit.timeline --partitions 3 --replication-factor 1; \
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic audit.timeline.DLT --partitions 3 --replication-factor 1; \
+        kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic report.realtime.summary --partitions 3 --replication-factor 1; \
         echo 'Topicos creados exitosamente:'; \
         kafka-topics --bootstrap-server kafka:9092 --list"
       ]
-
     networks:
       - barriodigital-network
 
@@ -104,8 +98,47 @@ services:
       - barriodigital-network
 
   # ======================================================
-  # MICROSERVICIO AUDIT (Puerto 8084)
+  # MICROSERVICIOS BACKEND
   # ======================================================
+  ms-barriodigital-catalog:
+    build: ../ms-barriodigital-catalog
+    container_name: barriodigital-catalog
+    restart: always
+    ports:
+      - "8081:8081"
+    networks:
+      - barriodigital-network
+
+  ms-barriodigital-requests:
+    build: ../ms-barriodigital-requests
+    container_name: barriodigital-requests
+    restart: always
+    ports:
+      - "8082:8082"
+    depends_on:
+      - kafka
+      - rabbitmq
+      - ms-barriodigital-catalog
+    environment:
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_RABBITMQ_HOST: rabbitmq
+      SERVICES_CATALOG_URL: http://ms-barriodigital-catalog:8081/api/catalog
+    networks:
+      - barriodigital-network
+
+  ms-barriodigital-notify:
+    build: ../ms-barriodigital-notify
+    container_name: barriodigital-notify
+    restart: always
+    ports:
+      - "8083:8083"
+    depends_on:
+      - rabbitmq
+    environment:
+      SPRING_RABBITMQ_HOST: rabbitmq
+    networks:
+      - barriodigital-network
+
   ms-barriodigital-audit:
     build: ../ms-barriodigital-audit
     container_name: barriodigital-audit
@@ -119,9 +152,6 @@ services:
     networks:
       - barriodigital-network
 
-  # ======================================================
-  # MICROSERVICIO REPORT (Puerto 8085)
-  # ======================================================
   ms-barriodigital-report:
     build: ../ms-barriodigital-report
     container_name: barriodigital-report
@@ -135,9 +165,6 @@ services:
     networks:
       - barriodigital-network
 
-# ========================================================
-# RED GENERAL
-# ========================================================
 networks:
   barriodigital-network:
     driver: bridge
